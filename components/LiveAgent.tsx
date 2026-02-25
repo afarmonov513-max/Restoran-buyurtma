@@ -207,7 +207,7 @@ const LiveAgent: React.FC = () => {
       
       MUHIM: Agar mijoz umumiy nom aytsa (masalan 'Cola'), menyudan eng mosini tanlang (masalan 'Pepsi 0.5L') va o'sha aniq nomni 'addToOrder' ga yuboring.`;
 
-      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
       
       inputAudioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
       outputAudioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
@@ -216,6 +216,7 @@ const LiveAgent: React.FC = () => {
       const outputCtx = outputAudioContextRef.current;
       
       if (!inputCtx || !outputCtx) throw new Error("Audio Context Init Failed");
+      await inputCtx.resume();
       await outputCtx.resume();
 
       const outputNode = outputCtx.createGain();
@@ -228,6 +229,7 @@ const LiveAgent: React.FC = () => {
         model: 'gemini-2.5-flash-native-audio-preview-09-2025',
         callbacks: {
           onopen: () => {
+            console.log("Live API Connection Opened");
             setConnectionState(ConnectionState.CONNECTED);
             const source = inputCtx.createMediaStreamSource(stream);
             const scriptProcessor = inputCtx.createScriptProcessor(4096, 1, 1);
@@ -246,6 +248,7 @@ const LiveAgent: React.FC = () => {
             scriptProcessor.connect(inputCtx.destination);
           },
           onmessage: async (message: LiveServerMessage) => {
+             console.log("Live API Message:", message);
              if (message.serverContent?.outputTranscription) currentOutputTranscription.current += message.serverContent.outputTranscription.text;
              if (message.serverContent?.inputTranscription) currentInputTranscription.current += message.serverContent.inputTranscription.text;
              
@@ -284,19 +287,30 @@ const LiveAgent: React.FC = () => {
                sessionPromise.then(s => s.sendToolResponse({ functionResponses }));
              }
 
-             const base64Audio = message.serverContent?.modelTurn?.parts?.[0]?.inlineData?.data;
-             if (base64Audio) {
-               const ctx = outputAudioContextRef.current;
-               if (ctx) {
-                 const buf = await decodeAudioData(decode(base64Audio), ctx, 24000, 1);
-                 nextStartTimeRef.current = Math.max(nextStartTimeRef.current, ctx.currentTime);
-                 const source = ctx.createBufferSource();
-                 source.buffer = buf;
-                 source.connect(outputNode);
-                 source.addEventListener('ended', () => sourcesRef.current.delete(source));
-                 source.start(nextStartTimeRef.current);
-                 nextStartTimeRef.current += buf.duration;
-                 sourcesRef.current.add(source);
+             const parts = message.serverContent?.modelTurn?.parts;
+             if (parts) {
+               for (const part of parts) {
+                 const base64Audio = part.inlineData?.data;
+                 if (base64Audio) {
+                   const ctx = outputAudioContextRef.current;
+                   if (ctx) {
+                     try {
+                       const buf = await decodeAudioData(decode(base64Audio), ctx, 24000, 1);
+                       nextStartTimeRef.current = Math.max(nextStartTimeRef.current, ctx.currentTime);
+                       const source = ctx.createBufferSource();
+                       source.buffer = buf;
+                       source.connect(outputNode);
+                       source.addEventListener('ended', () => sourcesRef.current.delete(source));
+                       source.start(nextStartTimeRef.current);
+                       nextStartTimeRef.current += buf.duration;
+                       sourcesRef.current.add(source);
+                     } catch (err) {
+                       console.error("Audio decode error", err);
+                     }
+                   }
+                 } else if (part.text) {
+                   console.log("Model Text Response:", part.text);
+                 }
                }
              }
              
@@ -307,8 +321,14 @@ const LiveAgent: React.FC = () => {
                currentOutputTranscription.current = '';
              }
           },
-          onclose: () => setConnectionState(ConnectionState.DISCONNECTED),
-          onerror: () => setConnectionState(ConnectionState.ERROR)
+          onclose: () => {
+            console.log("Live API Connection Closed");
+            setConnectionState(ConnectionState.DISCONNECTED);
+          },
+          onerror: (err) => {
+            console.error("Live API Connection Error:", err);
+            setConnectionState(ConnectionState.ERROR);
+          }
         },
         config: {
           responseModalities: [Modality.AUDIO],
@@ -323,8 +343,8 @@ const LiveAgent: React.FC = () => {
 
       // --- TRIGGER GREETING ---
       const session = await sessionPromise;
-      await session.sendRealtimeInput({
-        content: [{ role: 'user', parts: [{ text: "Salom" }] }]
+      session.sendRealtimeInput({
+        text: "Salom"
       });
 
     } catch (error) {
@@ -380,9 +400,17 @@ const LiveAgent: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="font-bold text-sm leading-tight">
-                    {connectionState === ConnectionState.CONNECTED ? "Eshitmoqdaman..." : "Ulanmoqda..."}
+                    {connectionState === ConnectionState.CONNECTED 
+                      ? "Eshitmoqdaman..." 
+                      : connectionState === ConnectionState.ERROR 
+                        ? "Xatolik yuz berdi" 
+                        : "Ulanmoqda..."}
                   </h3>
-                  <p className="text-[10px] text-white/80 font-medium">KFC Voice Assistant</p>
+                  <p className="text-[10px] text-white/80 font-medium">
+                    {connectionState === ConnectionState.ERROR 
+                      ? "Mikrofon ruxsatini tekshiring" 
+                      : "KFC Voice Assistant"}
+                  </p>
                 </div>
              </div>
              <div className="flex gap-1">

@@ -39,7 +39,12 @@ export async function decodeAudioData(
   sampleRate: number,
   numChannels: number,
 ): Promise<AudioBuffer> {
-  const dataInt16 = new Int16Array(data.buffer);
+  // Ensure the buffer length is even for Int16Array
+  const byteLength = data.byteLength;
+  const validLength = byteLength % 2 === 0 ? byteLength : byteLength - 1;
+  const validData = new Uint8Array(data.buffer, data.byteOffset, validLength);
+  
+  const dataInt16 = new Int16Array(validData.buffer, validData.byteOffset, validLength / 2);
   const frameCount = dataInt16.length / numChannels;
   const buffer = ctx.createBuffer(numChannels, frameCount, sampleRate);
 
